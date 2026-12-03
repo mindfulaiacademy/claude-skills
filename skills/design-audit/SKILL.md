@@ -13,7 +13,7 @@ Goal: find what makes a website look better and work better as a visual design, 
 |---|---|---|
 | Core | Visual design and aesthetics (11 criteria in `criteria.md`) | Scored 1 to 5 |
 | Support | Visual side of usability: button signifiers, text contrast, tap targets, above-the-fold composition | Scored, visual side only |
-| Modules | Trust and credibility, conversion path, legal compliance, SEO, performance | Not scored. Log in "Outside scope". Name the right tool (for example `/heilversprechen-check`, `/dsgvo-check`, `/technical-seo-audit`). |
+| Modules | Trust and credibility, conversion path, legal compliance, SEO, performance | Not scored. Log in "Outside scope". Name the right tool (for example a legal or privacy check skill or an SEO audit skill, if you have one). |
 
 ## Modes
 
@@ -58,11 +58,13 @@ node <skill-dir>/scripts/capture.mjs <outdir> <url> [<url> ...] \
   [--viewports desktop=1440x900,mobile=390x844] [--squint] [--shots-at 0,900,1800] [--name <label>]
 ```
 
-It writes per page and viewport: a full-page PNG, a first-screen PNG, optional scroll-position viewport PNGs (`--shots-at`, use these to check overlaps from fixed elements), optional blurred squint PNGs (`--squint`), and `metrics.json` (page height, distinct font sizes, font families, images that failed to load, fixed elements and their boxes, targets smaller than 38 px with an `insideSentence` flag).
+It writes per page and viewport: a full-page PNG, a first-screen PNG, optional scroll-position viewport PNGs (`--shots-at`, use these to check overlaps from fixed elements), optional blurred squint PNGs (`--squint`), and `metrics.json` (page height, distinct font sizes, font families, images that failed to load, fixed elements and their boxes, targets smaller than 38 px with an `insideSentence` flag, plus the totals `standaloneSmallTotal` and `insideSentenceSmallTotal`).
 
-If a URL cannot be loaded (server not running, DNS error), the script prints `FAILED <url>` and exits with code 1. Fix the cause and run again. Never score a page that failed. If a page is taller than 16000 px, the full-page image is cut and `metrics.json` shows `fullPageCutAtPx`. Say so in the report limits.
+If a URL cannot be loaded (server not running, DNS error, HTTP 400 or higher), the script prints `FAILED <url>` and exits with code 1. Each failed page is recorded in `metrics.json` with an `error`. Fix the cause and run again. Never score a page that failed. If a page is taller than 16000 px, the full-page image is cut and `metrics.json` shows `fullPageCutAtPx`. Say so in the report limits.
 
 For a local site, start a static server first (for example `python -m http.server 8080 --directory <site>`), then pass `http://127.0.0.1:8080/...` URLs.
+
+`metrics.json` is merged with an existing one in the same output folder, so several runs into one folder keep earlier data. Use a new folder per audit date.
 
 Use the same viewports for the site and for every competitor. Capture competitors full page, not only the first screen.
 
@@ -96,7 +98,7 @@ Also write the "Path to the best score" table (see `report-template.md`): one ro
 
 ### 7. Write the report
 
-Use `report-template.md`. Save to the project's `Context/` or `Reports/` folder, named `design-audit-YYYY-MM-DD.md` (for a re-audit add `-reaudit`). If the user keeps a website reviews library, offer to add the report to its index.
+Use `report-template.md`. Save to the project's reports folder (ask if unsure where it is), named `design-audit-YYYY-MM-DD.md` (for a re-audit add `-reaudit`). If the user keeps a website reviews library, offer to add the report to its index.
 
 End the chat message with: the score table, the top 3 findings, the limits, and one question: which findings to build.
 

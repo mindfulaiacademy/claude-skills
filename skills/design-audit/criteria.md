@@ -1,6 +1,6 @@
 # Criteria: what to check, what good looks like, how to get there
 
-Every criterion has six parts:
+Every core criterion has six parts. Support checks have four (Check, Target, Moves, Source).
 - **Question:** what the criterion asks.
 - **Check:** how to measure or observe it.
 - **Target (a 5):** what the best result looks like.
@@ -121,7 +121,7 @@ Sources marked (NN/g) are NN/g articles listed at the end. Read them again befor
 - Source and strength: Scrolling and Attention (NN/g): about 57% of viewing time is above the fold, 74% in the first two screenfuls. research.
 
 ### S4. Tap targets and line length
-- Check: `targetsSmallerThan38px` in `metrics.json`. Count only entries with `insideSentence: false`. Report buttons, nav links and standalone text links separately. Judge links inside sentences by line spacing. Measure line length in the CSS.
+- Check: `targetsSmallerThan38px` in `metrics.json`. Use `standaloneSmallTotal` (entries with `insideSentence: false`). Report buttons, nav links and standalone text links separately. Judge links inside sentences by line spacing. Measure line length in the CSS.
 - Target (5): every standalone target is at least 1 cm by 1 cm (about 38 CSS px). Line length is 45 to 75 characters.
 - Moves: set a minimum height on standalone links (as the nav already does). Keep links inside sentences readable and well spaced.
 - Source and strength: Touch Targets on Touchscreens (NN/g). research. Line length: practice.

@@ -16,7 +16,7 @@
 // Why scroll first: images with loading="lazy" stay empty in a full-page capture unless the page is scrolled.
 
 import { spawn } from "node:child_process";
-import { mkdirSync, writeFileSync, existsSync, rmSync } from "node:fs";
+import { mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -31,6 +31,10 @@ const opt = (name, hasValue = true) => {
 const vpArg = opt("--viewports") || "desktop=1440x900,mobile=390x844";
 const squint = opt("--squint", false);
 const shotsAt = (opt("--shots-at") || "").split(",").filter(Boolean).map(Number);
+if (shotsAt.some((y) => !Number.isInteger(y) || y < 0)) {
+  console.error("Bad --shots-at value. Use whole numbers of 0 or more, separated by commas, for example 0,900,1800.");
+  process.exit(1);
+}
 const nameOpt = opt("--name");
 const chromeArg = opt("--chrome");
 
@@ -43,33 +47,36 @@ if (!outArg || urls.length === 0) {
 const outDir = resolve(outArg);
 mkdirSync(outDir, { recursive: true });
 
-const viewports = Object.fromEntries(vpArg.split(",").map((s) => {
-  const [n, wh] = s.split("=");
-  const [w, h] = wh.split("x").map(Number);
-  return [n, { w, h, mobile: n.startsWith("mobile") || w < 600 }];
-}));
-
-for (const [n, v] of Object.entries(viewports)) {
-  if (![v.w, v.h].every((k) => Number.isInteger(k) && k >= 200 && k <= 4000)) {
-    console.error(`Bad --viewports value for "${n}". Use name=WIDTHxHEIGHT, for example desktop=1440x900 (200 to 4000 px).`);
+const viewports = {};
+for (const s of vpArg.split(",")) {
+  const m = s.match(/^([\w-]+)=(\d+)x(\d+)$/);
+  const w = m ? Number(m[2]) : NaN, h = m ? Number(m[3]) : NaN;
+  if (!m || w < 200 || w > 4000 || h < 200 || h > 4000) {
+    console.error(`Bad --viewports item "${s}". Use name=WIDTHxHEIGHT, for example desktop=1440x900 (200 to 4000 px). Separate several with commas.`);
     process.exit(1);
   }
+  viewports[m[1]] = { w, h, mobile: m[1].startsWith("mobile") || w < 600 };
 }
 
+const local = process.env.LOCALAPPDATA ? process.env.LOCALAPPDATA.replace(/\\/g, "/") : "";
 const candidates = [
   chromeArg, process.env.CHROME_PATH,
   "C:/Program Files/Google/Chrome/Application/chrome.exe",
   "C:/Program Files (x86)/Google/Chrome/Application/chrome.exe",
+  local && `${local}/Google/Chrome/Application/chrome.exe`,
+  "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+  "C:/Program Files/Microsoft/Edge/Application/msedge.exe",
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-  "/usr/bin/google-chrome", "/usr/bin/chromium",
+  "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser",
 ].filter(Boolean);
 const CHROME = candidates.find((p) => existsSync(p));
-if (!CHROME) { console.error("Chrome not found. Pass --chrome <path> or set CHROME_PATH."); process.exit(1); }
+if (!CHROME) { console.error("Chrome (or Edge) not found. Pass --chrome <path> or set CHROME_PATH."); process.exit(1); }
+const asRoot = typeof process.getuid === "function" && process.getuid() === 0;   // Chrome refuses to run as root without --no-sandbox
 
 const PORT = 9400 + Math.floor(Math.random() * 400);
 const profile = join(tmpdir(), `design-audit-profile-${PORT}`);
 rmSync(profile, { recursive: true, force: true });
-const chrome = spawn(CHROME, ["--headless=new", "--disable-gpu", "--hide-scrollbars",
+const chrome = spawn(CHROME, ["--headless=new", "--disable-gpu", "--hide-scrollbars", ...(asRoot ? ["--no-sandbox"] : []),
   `--remote-debugging-port=${PORT}`, `--user-data-dir=${profile}`, "about:blank"], { stdio: "ignore" });
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -78,15 +85,19 @@ for (let i = 0; i < 60 && !target; i++) {
   try { target = (await (await fetch(`http://127.0.0.1:${PORT}/json`)).json()).find((t) => t.type === "page"); }
   catch { await sleep(200); }
 }
-if (!target) { chrome.kill(); try { rmSync(profile, { recursive: true, force: true }); } catch {} throw new Error("Chrome did not start"); }
+if (!target) { chrome.kill(); try { rmSync(profile, { recursive: true, force: true }); } catch {} throw new Error(`Chrome did not start (${CHROME}). Try --chrome <path> to another Chrome or Edge, or close other Chrome debug sessions.`); }
 
 const ws = new WebSocket(target.webSocketDebuggerUrl);
 await new Promise((r) => ws.addEventListener("open", r, { once: true }));
 let id = 0; const waiting = new Map(); const events = [];
+let mainFrameId = null; let docStatus = null;   // HTTP status of the main document (last one, after redirects)
 ws.addEventListener("message", (e) => {
   const m = JSON.parse(e.data);
   if (m.id && waiting.has(m.id)) { waiting.get(m.id)(m); waiting.delete(m.id); }
-  else if (m.method) events.push(m.method);
+  else if (m.method) {
+    events.push(m.method);
+    if (m.method === "Network.responseReceived" && m.params.type === "Document" && (!mainFrameId || m.params.frameId === mainFrameId)) docStatus = m.params.response.status;
+  }
 });
 const send = (method, params = {}) => new Promise((res, rej) => {
   const i = ++id; waiting.set(i, (m) => (m.error ? rej(new Error(`${method}: ${m.error.message}`)) : res(m.result)));
@@ -94,9 +105,12 @@ const send = (method, params = {}) => new Promise((res, rej) => {
 });
 const evaluate = async (expression) => {
   const r = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+  if (r.exceptionDetails) throw new Error(`page script failed: ${r.exceptionDetails.exception?.description || r.exceptionDetails.text}`);
   return r.result?.value;
 };
 await send("Page.enable");
+await send("Network.enable");
+mainFrameId = (await send("Page.getFrameTree")).frameTree.frame.id;
 
 const slug = (u) => {
   try {
@@ -124,9 +138,9 @@ const METRICS_JS = `(() => {
   const fixed = [...document.querySelectorAll("*")].filter((e) => { const s = getComputedStyle(e); return (s.position === "fixed" || s.position === "sticky") && visible(e); })
     .map((e) => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e); return { tag: e.tagName.toLowerCase(), cls: e.className && e.className.toString().slice(0, 60), position: s.position, x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height), text: (e.innerText || "").trim().slice(0, 40) }; });
   const small = [...document.querySelectorAll("a,button,input,select,textarea,[role=button]")].filter(visible)
-    .map((e) => { const r = e.getBoundingClientRect(); return { tag: e.tagName.toLowerCase(), text: (e.innerText || e.getAttribute("aria-label") || "").trim().slice(0, 30), w: Math.round(r.width), h: Math.round(r.height), insideSentence: e.tagName === "A" && !!e.parentElement && [...e.parentElement.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim().length > 0) }; })
+    .map((e) => { const r = e.getBoundingClientRect(); const p = e.parentElement; const inline = !!p && /^(P|LI|DD|DT|BLOCKQUOTE|FIGCAPTION|SPAN|EM|STRONG|SMALL)$/.test(p.tagName); return { tag: e.tagName.toLowerCase(), text: (e.innerText || e.getAttribute("aria-label") || "").trim().slice(0, 30), w: Math.round(r.width), h: Math.round(r.height), insideSentence: e.tagName === "A" && inline && [...p.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim().length > 0) }; })
     .filter((t) => t.w < 38 || t.h < 38);
-  return { title: document.title, pageHeight: document.documentElement.scrollHeight, fontSizesPx: sizes, fontFamilies: fams, imageCount: imgs.length, imagesNotLoaded: failed, fixedOrSticky: fixed, targetsSmallerThan38pxTotal: small.length, targetsSmallerThan38px: small.slice(0, 60) };
+  return { title: document.title, pageHeight: document.documentElement.scrollHeight, fontSizesPx: sizes, fontFamilies: fams, imageCount: imgs.length, imagesNotLoaded: failed, fixedOrSticky: fixed, targetsSmallerThan38pxTotal: small.length, standaloneSmallTotal: small.filter((t) => !t.insideSentence).length, insideSentenceSmallTotal: small.filter((t) => t.insideSentence).length, targetsSmallerThan38px: small.slice(0, 300) };
 })()`;
 
 const metrics = {};
@@ -143,57 +157,72 @@ for (const url of urls) {
     for (let n = 2; usedKeys.has(key); n++) key = `${base}-${n}-${vp}`;
     usedKeys.add(key);
 
+    try {
     await send("Emulation.setDeviceMetricsOverride", { width: v.w, height: v.h, deviceScaleFactor: 1, mobile: v.mobile });
-    events.length = 0;
+    events.length = 0; docStatus = null;
     const nav = await send("Page.navigate", { url });
     if (nav.errorText) {                                          // DNS error, refused connection, bad certificate
-      console.error(`FAILED ${url}: ${nav.errorText}`);
-      metrics[key] = { url, viewport: `${v.w}x${v.h}`, error: nav.errorText };
+      console.error("FAILED " + url + ": " + nav.errorText);
+      metrics[key] = { url, viewport: v.w + "x" + v.h, error: nav.errorText };
       failed++;
       continue;
     }
     for (let i = 0; i < 100 && !events.includes("Page.loadEventFired"); i++) await sleep(100);
-    if (!events.includes("Page.loadEventFired")) console.error(`warning: no load event within 10 s for ${url}`);
+    if (!events.includes("Page.loadEventFired")) console.error("warning: no load event within 10 s for " + url);
+    if (docStatus !== null && docStatus >= 400) {                 // a 404 or 500 error page must never be scored as the site
+      console.error("FAILED " + url + ": HTTP " + docStatus);
+      metrics[key] = { url, viewport: v.w + "x" + v.h, error: "HTTP " + docStatus, httpStatus: docStatus };
+      failed++;
+      continue;
+    }
     await evaluate("document.fonts.ready.then(() => true)");
+    // Smooth scrolling would leave screenshots mid-animation. Switch it off.
+    await evaluate("(() => { const st = document.createElement('style'); st.textContent = 'html,body{scroll-behavior:auto !important}'; document.head.appendChild(st); return true; })()");
 
     // Scroll through the page so lazy images load, then wait for decode. Capped at 40000 px so a feed cannot loop forever.
-    await evaluate(`(async () => {
-      const step = Math.max(200, Math.floor(window.innerHeight * 0.7));
-      for (let y = 0; y <= Math.min(document.documentElement.scrollHeight + step, 40000); y += step) { window.scrollTo(0, y); await new Promise((r) => setTimeout(r, 160)); }
-      await Promise.all([...document.images].map((i) => (i.decode ? i.decode().catch(() => {}) : Promise.resolve())));
-      window.scrollTo(0, 0); await new Promise((r) => setTimeout(r, 250)); return true; })()`);
+    await evaluate("(async () => {" +
+      " const step = Math.max(200, Math.floor(window.innerHeight * 0.7));" +
+      " for (let y = 0; y <= Math.min(document.documentElement.scrollHeight + step, 40000); y += step) { window.scrollTo({ top: y, behavior: 'instant' }); await new Promise((r) => setTimeout(r, 160)); }" +
+      " await Promise.all([...document.images].map((i) => (i.decode ? i.decode().catch(() => {}) : Promise.resolve())));" +
+      " window.scrollTo({ top: 0, behavior: 'instant' }); await new Promise((r) => setTimeout(r, 250)); return true; })()");
 
-    metrics[key] = { url, viewport: `${v.w}x${v.h}`, ...(await evaluate(METRICS_JS)) };
+    metrics[key] = { url, viewport: v.w + "x" + v.h, ...(await evaluate(METRICS_JS)) };
+    if (docStatus !== null) metrics[key].httpStatus = docStatus;
     const rawHeight = Math.ceil(metrics[key].pageHeight);
     const height = Math.min(rawHeight, MAX_H);
     if (rawHeight > MAX_H) {
-      console.error(`warning: ${key} is ${rawHeight}px tall. The full-page image is cut at ${MAX_H}px. Say so in the report limits.`);
+      console.error("warning: " + key + " is " + rawHeight + "px tall. The full-page image is cut at " + MAX_H + "px. Say so in the report limits.");
       metrics[key].fullPageCutAtPx = MAX_H;
     }
 
     const full = await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true, clip: { x: 0, y: 0, width: v.w, height, scale: 1 } });
-    save(`${key}-full.png`, full.data);
+    save(key + "-full.png", full.data);
     const first = await send("Page.captureScreenshot", { format: "png", clip: { x: 0, y: 0, width: v.w, height: v.h, scale: 1 } });
-    save(`${key}-first.png`, first.data);
+    save(key + "-first.png", first.data);
 
     for (const y of shotsAt) {
-      await evaluate(`window.scrollTo(0, ${y}); new Promise((r) => setTimeout(() => r(true), 300))`);
-      const s = await send("Page.captureScreenshot", { format: "png" });
-      save(`${key}-at${y}.png`, s.data);
+      await evaluate("window.scrollTo({ top: " + y + ", behavior: 'instant' }); new Promise((r) => setTimeout(() => r(true), 300))");
+      const sh = await send("Page.captureScreenshot", { format: "png" });
+      save(key + "-at" + y + ".png", sh.data);
     }
-    await evaluate("window.scrollTo(0, 0)");
+    await evaluate("window.scrollTo({ top: 0, behavior: 'instant' })");
 
     if (squint) {
-      await evaluate(`document.documentElement.style.filter = "blur(${v.mobile ? 5 : 9}px)"; true`);
+      await evaluate("document.documentElement.style.filter = 'blur(" + (v.mobile ? 5 : 9) + "px)'; true");
       await sleep(200);
       const sf = await send("Page.captureScreenshot", { format: "png", clip: { x: 0, y: 0, width: v.w, height: v.h, scale: 1 } });
-      save(`${key}-squint-first.png`, sf.data);
+      save(key + "-squint-first.png", sf.data);
       const sfull = await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true, clip: { x: 0, y: 0, width: v.w, height, scale: 1 } });
-      save(`${key}-squint-full.png`, sfull.data);
-      await evaluate(`document.documentElement.style.filter = ""; true`);
+      save(key + "-squint-full.png", sfull.data);
+      await evaluate("document.documentElement.style.filter = ''; true");
     }
     count++;
     console.log(`ok ${key} (${height}px tall, ${metrics[key].imagesNotLoaded.length} images not loaded)`);
+    } catch (e) {
+      console.error("FAILED " + url + " (" + key + "): " + (e && e.message || e));
+      metrics[key] = { url, viewport: v.w + "x" + v.h, error: String(e && e.message || e) };
+      failed++;
+    }
   }
 }
 
@@ -204,7 +233,9 @@ for (const url of urls) {
   chrome.kill();
   await Promise.race([exited, sleep(4000)]);                            // Chrome must be gone before its profile can be deleted
   try { rmSync(profile, { recursive: true, force: true }); } catch {}
-  writeFileSync(join(outDir, "metrics.json"), JSON.stringify(metrics, null, 2));
+  let prev = {};
+  try { prev = JSON.parse(readFileSync(join(outDir, "metrics.json"), "utf8")); } catch {}   // keep data from earlier runs into the same folder
+  writeFileSync(join(outDir, "metrics.json"), JSON.stringify({ ...prev, ...metrics }, null, 2));
 }
 console.log(`${count} page views -> ${outDir}${failed ? `, ${failed} FAILED (see metrics.json)` : ""}`);
 if (failed) process.exitCode = 1;
