@@ -49,6 +49,13 @@ const viewports = Object.fromEntries(vpArg.split(",").map((s) => {
   return [n, { w, h, mobile: n.startsWith("mobile") || w < 600 }];
 }));
 
+for (const [n, v] of Object.entries(viewports)) {
+  if (![v.w, v.h].every((k) => Number.isInteger(k) && k >= 200 && k <= 4000)) {
+    console.error(`Bad --viewports value for "${n}". Use name=WIDTHxHEIGHT, for example desktop=1440x900 (200 to 4000 px).`);
+    process.exit(1);
+  }
+}
+
 const candidates = [
   chromeArg, process.env.CHROME_PATH,
   "C:/Program Files/Google/Chrome/Application/chrome.exe",
@@ -71,7 +78,7 @@ for (let i = 0; i < 60 && !target; i++) {
   try { target = (await (await fetch(`http://127.0.0.1:${PORT}/json`)).json()).find((t) => t.type === "page"); }
   catch { await sleep(200); }
 }
-if (!target) { chrome.kill(); throw new Error("Chrome did not start"); }
+if (!target) { chrome.kill(); try { rmSync(profile, { recursive: true, force: true }); } catch {} throw new Error("Chrome did not start"); }
 
 const ws = new WebSocket(target.webSocketDebuggerUrl);
 await new Promise((r) => ws.addEventListener("open", r, { once: true }));
@@ -96,8 +103,10 @@ const slug = (u) => {
     const x = new URL(u);
     const host = /^(localhost|127\.|\[::1\])/.test(x.hostname) ? "" : x.host;   // local servers: name by path only
     const path = x.pathname.replace(/\.html?$/i, "").replace(/\/index$/i, "/");
-    const s = (host + path).replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "").toLowerCase();
-    return s || "home";
+    const s = (host + path).replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "").toLowerCase() || "home";
+    if (!x.search) return s;
+    let h = 0; for (const c of x.search) h = (h * 31 + c.charCodeAt(0)) >>> 0;   // short hash, so ?lang=de and ?lang=en differ
+    return `${s}-q${h.toString(36)}`;
   }
   catch { return "page"; }
 };
@@ -115,33 +124,52 @@ const METRICS_JS = `(() => {
   const fixed = [...document.querySelectorAll("*")].filter((e) => { const s = getComputedStyle(e); return (s.position === "fixed" || s.position === "sticky") && visible(e); })
     .map((e) => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e); return { tag: e.tagName.toLowerCase(), cls: e.className && e.className.toString().slice(0, 60), position: s.position, x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height), text: (e.innerText || "").trim().slice(0, 40) }; });
   const small = [...document.querySelectorAll("a,button,input,select,textarea,[role=button]")].filter(visible)
-    .map((e) => { const r = e.getBoundingClientRect(); return { tag: e.tagName.toLowerCase(), text: (e.innerText || e.getAttribute("aria-label") || "").trim().slice(0, 30), w: Math.round(r.width), h: Math.round(r.height) }; })
+    .map((e) => { const r = e.getBoundingClientRect(); return { tag: e.tagName.toLowerCase(), text: (e.innerText || e.getAttribute("aria-label") || "").trim().slice(0, 30), w: Math.round(r.width), h: Math.round(r.height), insideSentence: e.tagName === "A" && !!e.parentElement && [...e.parentElement.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim().length > 0) }; })
     .filter((t) => t.w < 38 || t.h < 38);
-  return { title: document.title, pageHeight: document.documentElement.scrollHeight, fontSizesPx: sizes, fontFamilies: fams, imageCount: imgs.length, imagesNotLoaded: failed, fixedOrSticky: fixed, targetsSmallerThan38px: small.slice(0, 40) };
+  return { title: document.title, pageHeight: document.documentElement.scrollHeight, fontSizesPx: sizes, fontFamilies: fams, imageCount: imgs.length, imagesNotLoaded: failed, fixedOrSticky: fixed, targetsSmallerThan38pxTotal: small.length, targetsSmallerThan38px: small.slice(0, 60) };
 })()`;
 
 const metrics = {};
+const usedKeys = new Set();
+const MAX_H = 16000;   // Chrome cannot reliably render a screenshot taller than about 16384 px
 let count = 0;
+let failed = 0;
 
+try {
 for (const url of urls) {
   const base = nameOpt && urls.length === 1 ? nameOpt : (nameOpt ? `${nameOpt}-${slug(url)}` : slug(url));
   for (const [vp, v] of Object.entries(viewports)) {
+    let key = `${base}-${vp}`;                                    // two URLs must never share a file name
+    for (let n = 2; usedKeys.has(key); n++) key = `${base}-${n}-${vp}`;
+    usedKeys.add(key);
+
     await send("Emulation.setDeviceMetricsOverride", { width: v.w, height: v.h, deviceScaleFactor: 1, mobile: v.mobile });
     events.length = 0;
-    await send("Page.navigate", { url });
+    const nav = await send("Page.navigate", { url });
+    if (nav.errorText) {                                          // DNS error, refused connection, bad certificate
+      console.error(`FAILED ${url}: ${nav.errorText}`);
+      metrics[key] = { url, viewport: `${v.w}x${v.h}`, error: nav.errorText };
+      failed++;
+      continue;
+    }
     for (let i = 0; i < 100 && !events.includes("Page.loadEventFired"); i++) await sleep(100);
+    if (!events.includes("Page.loadEventFired")) console.error(`warning: no load event within 10 s for ${url}`);
     await evaluate("document.fonts.ready.then(() => true)");
 
-    // Scroll through the page so lazy images load, then wait for decode.
+    // Scroll through the page so lazy images load, then wait for decode. Capped at 40000 px so a feed cannot loop forever.
     await evaluate(`(async () => {
       const step = Math.max(200, Math.floor(window.innerHeight * 0.7));
-      for (let y = 0; y <= document.documentElement.scrollHeight + step; y += step) { window.scrollTo(0, y); await new Promise((r) => setTimeout(r, 160)); }
+      for (let y = 0; y <= Math.min(document.documentElement.scrollHeight + step, 40000); y += step) { window.scrollTo(0, y); await new Promise((r) => setTimeout(r, 160)); }
       await Promise.all([...document.images].map((i) => (i.decode ? i.decode().catch(() => {}) : Promise.resolve())));
       window.scrollTo(0, 0); await new Promise((r) => setTimeout(r, 250)); return true; })()`);
 
-    const key = `${base}-${vp}`;
     metrics[key] = { url, viewport: `${v.w}x${v.h}`, ...(await evaluate(METRICS_JS)) };
-    const height = Math.ceil(metrics[key].pageHeight);
+    const rawHeight = Math.ceil(metrics[key].pageHeight);
+    const height = Math.min(rawHeight, MAX_H);
+    if (rawHeight > MAX_H) {
+      console.error(`warning: ${key} is ${rawHeight}px tall. The full-page image is cut at ${MAX_H}px. Say so in the report limits.`);
+      metrics[key].fullPageCutAtPx = MAX_H;
+    }
 
     const full = await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true, clip: { x: 0, y: 0, width: v.w, height, scale: 1 } });
     save(`${key}-full.png`, full.data);
@@ -169,6 +197,14 @@ for (const url of urls) {
   }
 }
 
-ws.close(); chrome.kill();
-writeFileSync(join(outDir, "metrics.json"), JSON.stringify(metrics, null, 2));
-console.log(`${count} page views -> ${outDir}`);
+} finally {
+  // Always runs, also after an error: close the connection, stop Chrome, remove the temp profile, keep partial results.
+  try { ws.close(); } catch {}
+  const exited = new Promise((r) => chrome.once("exit", r));
+  chrome.kill();
+  await Promise.race([exited, sleep(4000)]);                            // Chrome must be gone before its profile can be deleted
+  try { rmSync(profile, { recursive: true, force: true }); } catch {}
+  writeFileSync(join(outDir, "metrics.json"), JSON.stringify(metrics, null, 2));
+}
+console.log(`${count} page views -> ${outDir}${failed ? `, ${failed} FAILED (see metrics.json)` : ""}`);
+if (failed) process.exitCode = 1;

@@ -24,7 +24,7 @@ Goal: find what makes a website look better and work better as a visual design, 
 
 ## Rules
 
-1. **Read-only.** Change no site file. Create no deploy, push or upload. Write only the report and capture files. Ask before anything else.
+1. **Read-only.** Change no site file. Create no deploy, push or upload. Write only the report and capture files. Ask before anything else. This includes the skill's own files: never edit `reference-sites.md` or any other file in the skill folder during a run. Propose new rows in the report, and add them only after the user approves.
 2. **Evidence level on every finding.** Use one of: `measured` (contrast, sizes, pixel positions), `observed` (screenshot, squint test), `benchmark` (competitor or reference site), `research` (a named study or article that you actually read), `opinion`. Never cite a source you did not read. If you read only an excerpt, say so.
 3. **Limits section is mandatory.** Say what you did not open, measure or read.
 4. **No invented content.** No made-up reviews, ratings, testimonials, facts or competitor claims.
@@ -49,26 +49,30 @@ Never fill an intake answer yourself. The goal sets the weights, so if the user 
 
 ### 1. Capture (script, do this first)
 
-Run `scripts/capture.mjs` (Node 22 and Google Chrome needed). It scrolls each page before the screenshot, so lazy images load. Without this, images show as empty boxes and you will report false problems.
+In this guide `<skill-dir>` is the folder that holds this `SKILL.md`: `~/.claude/skills/design-audit` on Mac and Linux, `%USERPROFILE%\.claude\skills\design-audit` on Windows. Use the full path on Windows (PowerShell does not expand `~`). Use `<skill-dir>` for every script below, whatever the current folder is.
+
+Run `<skill-dir>/scripts/capture.mjs` (Node 22 and Google Chrome needed). It scrolls each page before the screenshot, so lazy images load. Without this, images show as empty boxes and you will report false problems.
 
 ```
-node ~/.claude/skills/design-audit/scripts/capture.mjs <outdir> <url> [<url> ...] \
+node <skill-dir>/scripts/capture.mjs <outdir> <url> [<url> ...] \
   [--viewports desktop=1440x900,mobile=390x844] [--squint] [--shots-at 0,900,1800] [--name <label>]
 ```
 
-It writes per page and viewport: a full-page PNG, a first-screen PNG, optional scroll-position viewport PNGs (`--shots-at`, use these to check overlaps from fixed elements), optional blurred squint PNGs (`--squint`), and `metrics.json` (page height, distinct font sizes, font families, images that failed to load, fixed elements and their boxes).
+It writes per page and viewport: a full-page PNG, a first-screen PNG, optional scroll-position viewport PNGs (`--shots-at`, use these to check overlaps from fixed elements), optional blurred squint PNGs (`--squint`), and `metrics.json` (page height, distinct font sizes, font families, images that failed to load, fixed elements and their boxes, targets smaller than 38 px with an `insideSentence` flag).
+
+If a URL cannot be loaded (server not running, DNS error), the script prints `FAILED <url>` and exits with code 1. Fix the cause and run again. Never score a page that failed. If a page is taller than 16000 px, the full-page image is cut and `metrics.json` shows `fullPageCutAtPx`. Say so in the report limits.
 
 For a local site, start a static server first (for example `python -m http.server 8080 --directory <site>`), then pass `http://127.0.0.1:8080/...` URLs.
 
 Use the same viewports for the site and for every competitor. Capture competitors full page, not only the first screen.
 
-Large full-page PNGs are shown downscaled. Crop regions before you judge detail: `python -I scripts/crop.py <in.png> <x> <y> <width> <height> <out.png>` (Pillow needed). Judge fixed-element overlaps only from the `--shots-at` viewport shots, never from a full-page shot (a full-page capture draws a fixed element once, at the top).
+Large full-page PNGs are shown downscaled. Crop regions before you judge detail: `python <skill-dir>/scripts/crop.py <in.png> <x> <y> <width> <height> <out.png>` (Pillow needed). Judge fixed-element overlaps only from the `--shots-at` viewport shots, never from a full-page shot (a full-page capture draws a fixed element once, at the top).
 
 ### 2. Measure
 
-- Contrast: `node scripts/contrast.mjs <fg> <bg> [<fg> <bg> ...]`. Thresholds: 4.5 normal text, 3 large text, 3 for control borders (WCAG 1.4.11).
+- Contrast: `node <skill-dir>/scripts/contrast.mjs '<fg>' '<bg>' ['<fg>' '<bg>' ...]`. Put every color in single quotes (an unquoted `#2E2E2E` is a comment in bash, and `mix(...)` is a syntax error). Thresholds: 4.5 normal text, 3 large text, 3 for control borders (WCAG 1.4.11).
 - From the CSS: color tokens, font families, size scale, line length (`ch`), button heights, tap targets.
-- From `metrics.json`: number of distinct font sizes (3 is the NN/g target), fixed elements that can overlap text, images that failed to load.
+- From `metrics.json`: number of distinct font sizes (3 is the NN/g target), fixed elements that can overlap text, images that failed to load, and small targets. For S4, count only entries with `insideSentence: false`. Links inside a sentence are listed apart and judged by line spacing.
 
 ### 3. Observe
 
@@ -76,7 +80,7 @@ Look at every page, desktop and mobile. Look at the first screen, the squint ima
 
 ### 4. Benchmark
 
-For each competitor and aspirational site, fill the same matrix: first-screen composition, palette, type, imagery, button style, proof elements, mobile first screen. Aspirational sites show the state of the art for the category (not only templates). Read `reference-sites.md` for the standing list and add verified sites to it at the end of the run.
+For each competitor and aspirational site, fill the same matrix: first-screen composition, palette, type, imagery, button style, proof elements, mobile first screen. Aspirational sites show the state of the art for the category (not only templates). Read `reference-sites.md` for the standing list. List the sites you verified in this run as proposed new rows in the report. Add them to `reference-sites.md` only after the user approves.
 
 ### 5. Score
 

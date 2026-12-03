@@ -26,7 +26,17 @@ Use the same anchors every time, so a re-audit can compare scores. Score whole n
 | C10 Mobile | Overlaps or broken layout. | Works, first screen weak or one overlap. | Designed first screen, no overlap, good targets. |
 | C11 Craft | Visible breakage. | A few rough edges. | Clean. |
 
-Support checks S1 to S4: score 1 to 5 the same way (5 = passes every threshold, 3 = one threshold missed, 1 = most missed).
+Support checks S1 to S4 use these anchors:
+
+| Score | Meaning |
+|---|---|
+| 5 | Passes every threshold in the "Target (5)" line of `criteria.md` |
+| 4 | Passes all main thresholds. One minor miss (for example one element just under a threshold) |
+| 3 | One main threshold missed, or several minor misses |
+| 2 | Two or three main thresholds missed |
+| 1 | Most thresholds missed |
+
+For S4, count only standalone targets (`insideSentence: false` in `metrics.json`). Judge links inside sentences by line spacing, not by the 38 px rule.
 
 ## Reason format (mandatory)
 

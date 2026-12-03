@@ -1,6 +1,8 @@
 // WCAG contrast ratio for color pairs. No packages.
-// Use: node contrast.mjs <fg> <bg> [<fg> <bg> ...]
-// Colors: #RGB or #RRGGBB. Mix two colors with mix(<a>,<b>,<percent of a>), for example mix(#2E2E2E,#FFFFFF,78)
+// Use: node contrast.mjs '<fg>' '<bg>' ['<fg>' '<bg>' ...]
+// ALWAYS put each color in single quotes: in bash an unquoted #2E2E2E starts a comment and mix(...) is a syntax error.
+// Colors: #RGB, #RRGGBB, or the same without the # (2E2E2E). Mix two colors with mix(<a>,<b>,<percent of a>),
+// for example: node contrast.mjs 'mix(#2E2E2E,#FFFFFF,78)' '#F6F1EA'
 // Thresholds printed: text 4.5, large text 3, control border or icon 3 (WCAG 1.4.11).
 
 const hex = (h) => {
@@ -22,7 +24,7 @@ const lum = ([r, g, b]) => {
 const ratio = (a, b) => { const la = lum(a), lb = lum(b); const [hi, lo] = la >= lb ? [la, lb] : [lb, la]; return (hi + 0.05) / (lo + 0.05); };
 
 const a = process.argv.slice(2);
-if (a.length < 2 || a.length % 2) { console.error("Use: node contrast.mjs <fg> <bg> [<fg> <bg> ...]"); process.exit(1); }
+if (a.length < 2 || a.length % 2) { console.error("Use: node contrast.mjs '<fg>' '<bg>' ['<fg>' '<bg>' ...]   (quote every color; # starts a comment in bash)"); process.exit(1); }
 for (let i = 0; i < a.length; i += 2) {
   const r = ratio(parse(a[i]), parse(a[i + 1]));
   const flag = (ok) => (ok ? "pass" : "FAIL");
