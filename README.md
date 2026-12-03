@@ -6,11 +6,11 @@ A skill is a folder with instructions (and sometimes scripts) that Claude Code l
 
 ## Skills
 
-No skills are published yet. Each skill will be added here with a short description.
+| Skill | Command | What it does | Needs |
+|---|---|---|---|
+| [design-audit](skills/design-audit/) | `/design-audit` | Reviews the visual design and aesthetics of a website. Scores 15 criteria from 1 to 5, shows for each what a top score looks like and how to get there, compares with competitors, and can be run again to show progress. Read-only: it never changes the site. | Node 22 or newer, Google Chrome, Python with Pillow |
 
-| Skill | What it does | Folder |
-|---|---|---|
-| (none yet) | | |
+Each skill is added here only after I checked it for private data and license issues.
 
 ## How to install a skill
 

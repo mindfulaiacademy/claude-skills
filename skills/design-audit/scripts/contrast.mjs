@@ -1,0 +1,30 @@
+// WCAG contrast ratio for color pairs. No packages.
+// Use: node contrast.mjs <fg> <bg> [<fg> <bg> ...]
+// Colors: #RGB or #RRGGBB. Mix two colors with mix(<a>,<b>,<percent of a>), for example mix(#2E2E2E,#FFFFFF,78)
+// Thresholds printed: text 4.5, large text 3, control border or icon 3 (WCAG 1.4.11).
+
+const hex = (h) => {
+  let s = h.trim().replace(/^#/, "");
+  if (s.length === 3) s = s.split("").map((c) => c + c).join("");
+  if (!/^[0-9a-fA-F]{6}$/.test(s)) throw new Error(`Bad color: ${h}`);
+  return [0, 2, 4].map((i) => parseInt(s.slice(i, i + 2), 16));
+};
+const parse = (v) => {
+  const m = v.match(/^mix\(\s*([^,]+),\s*([^,]+),\s*([\d.]+)\s*\)$/i);
+  if (!m) return hex(v);
+  const a = hex(m[1]), b = hex(m[2]), p = parseFloat(m[3]) / 100;
+  return a.map((x, i) => Math.round(x * p + b[i] * (1 - p)));
+};
+const lum = ([r, g, b]) => {
+  const f = (c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
+  return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+};
+const ratio = (a, b) => { const la = lum(a), lb = lum(b); const [hi, lo] = la >= lb ? [la, lb] : [lb, la]; return (hi + 0.05) / (lo + 0.05); };
+
+const a = process.argv.slice(2);
+if (a.length < 2 || a.length % 2) { console.error("Use: node contrast.mjs <fg> <bg> [<fg> <bg> ...]"); process.exit(1); }
+for (let i = 0; i < a.length; i += 2) {
+  const r = ratio(parse(a[i]), parse(a[i + 1]));
+  const flag = (ok) => (ok ? "pass" : "FAIL");
+  console.log(`${a[i]} on ${a[i + 1]}: ${r.toFixed(2)}:1   text 4.5 ${flag(r >= 4.5)}   large text 3 ${flag(r >= 3)}   border/icon 3 ${flag(r >= 3)}`);
+}
